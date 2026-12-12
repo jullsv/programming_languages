@@ -61,7 +61,7 @@ def mcp_request(method, params=None, notification=False):
     }
 
     if not notification:
-        data["id"] = 1
+        data["id"] = str(uuid4())
 
     response = post_json(
         MCP_URL,
