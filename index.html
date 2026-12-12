@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Твой ИИ чат</title>
+<style>
+body {background:#181818; color:white; font-family:Arial; max-width:800px; margin:30px auto; padding:15px;}
+h2 {margin-bottom:5px;}
+#status {float:right; color:#aaa;}
+#chat {height:65vh; overflow-y:auto; border-top:1px solid #444; margin:15px 0;}
+.message {padding:12px; margin:12px 0; border-radius:8px; max-width:80%; white-space:pre-wrap; overflow-wrap:anywhere;}
+.user {background:#493361; margin-left:auto;}
+.assistant {background:#292929;}
+form {display:flex; gap:8px;}
+input {flex:1; padding:12px; background:#242424; color:white; border:1px solid #555; border-radius:5px;}
+button {background:#7543b5; color:white; border:0; border-radius:5px; padding:12px 20px; cursor:pointer;}
+button:disabled {opacity:0.5;}
+</style>
+</head>
+<body>
+<h2>Твой ИИ чат</h2>
+<span id="status">Подключение...</span>
+<span>Напиши мне</span>
+<div id="chat"></div>
+<form id="form">
+<input id="message" placeholder="Сообщение..." autocomplete="off" required><button id="send" disabled>Отправить</button></form>
+</form>
+<script>
+const chat = document.getElementById("chat"), input = document.getElementById("message");
+const send = document.getElementById("send"), status = document.getElementById("status");
+const ws = new WebSocket(`ws://${location.host}/ws`);
+function addMessage(text, role) {
+    const div = document.createElement("div");
+    div.className = "message " + role;
+    div.textContent = text;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;}
+ws.onopen = () => {status.textContent = "В сети"; send.disabled = false};
+ws.onclose = () => {status.textContent = "Не в сети"; send.disabled = true};
+ws.onmessage = e => {addMessage(e.data, "assistant"); send.disabled = false; status.textContent = "В сети"};
+document.getElementById("form").onsubmit = e => {
+    e.preventDefault();
+    if (!input.value.trim() || send.disabled || ws.readyState !== WebSocket.OPEN) return;
+    addMessage(input.value, "user");
+    ws.send(input.value);
+    input.value = "";
+    send.disabled = true; status.textContent = "Ожидание ответа...";};
+</script>
+</body>
+</html>
