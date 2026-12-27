@@ -1,0 +1,8 @@
+[project]
+name = "2lab"
+version = "0.1.0"
+requires-python = "==3.15.*"
+dependencies = [
+    "fastapi[standard]>=0.168.4",
+    "xhtml2pdf>=0.2.29",
+]

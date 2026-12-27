@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GenPDF</title>
+<link rel="stylesheet" href="/static/quill.snow.css">
+<style>
+* {box-sizing:border-box;}
+body {margin:0; background:#181818; color:#eee; font:16px Arial,sans-serif;}
+main {max-width:1250px; margin:auto; padding:24px;}
+h1 {text-align:center; font-size:42px; margin:4px 0 24px;}
+h2 {text-align:center; font-size:21px; margin:14px 0;}
+.controls {display:flex; flex-wrap:wrap; gap:9px;}
+select,input,button {font:inherit; border:1px solid #555; border-radius:5px; padding:10px;}
+select,input {background:#292929; color:#fff; min-width:0;}
+.controls select,.controls input {flex:1; min-width:150px;}
+button {color:#fff; border:0; cursor:pointer; padding:10px 18px;}
+button:disabled {opacity:.5; cursor:default;}
+#create {background:#2563eb;}
+#save {background:#7543b5;}
+#remove {background:#b83d3d;}
+#download {background:#16803d; min-width:190px;}
+.columns {display:grid; grid-template-columns:1fr 1fr; gap:24px;}
+.columns section {min-width:0;}
+#editor {background:#242424; color:white; height:250px;}
+.ql-toolbar.ql-snow {background:#303030; border-color:#555;}
+.ql-container.ql-snow {border-color:#555;}
+.ql-snow .ql-stroke {stroke:#ddd;}
+.ql-snow .ql-fill {fill:#ddd;}
+.ql-snow .ql-picker {color:#ddd;}
+.ql-snow .ql-picker-options {background:#303030;}
+.ql-snow .ql-editor.ql-blank::before {color:#aaa;}
+#fields {display:grid; gap:10px; margin-top:16px;}
+#fields label {display:grid; gap:5px;}
+iframe {display:block; width:100%; height:560px; border:1px solid #555; background:#333;}
+#status {min-height:20px; color:#aaa; text-align:center; margin:15px 0;}
+#status.error {color:#ff9797;}
+.download {display:flex; justify-content:center; margin-top:8px;}
+@media (max-width:760px) {.columns {grid-template-columns:1fr;} main {padding:15px;} iframe {height:480px;}}
+</style>
+</head>
+<body>
+<main>
+<h1>GenPDF</h1>
+<div class="controls">
+    <select id="templates" aria-label="Шаблон"></select>
+    <input id="name" placeholder="Название шаблона" aria-label="Название шаблона">
+    <button id="create">Создать</button>
+    <button id="save" disabled>Сохранить</button>
+    <button id="remove" disabled>Удалить</button>
+</div>
+<div class="columns">
+    <section>
+        <h2>Редактирование</h2>
+        <div id="editor"></div>
+        <div id="fields"></div>
+    </section>
+    <section>
+        <h2>Ваш PDF</h2>
+        <iframe id="pdf" title="Предпросмотр PDF"></iframe>
+    </section>
+</div>
+<p id="status" role="status" aria-live="polite"></p>
+<div class="download"><button id="download" disabled>СКАЧАТЬ</button></div>
+</main>
+<script src="/static/quill.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const select = $("templates"), nameInput = $("name"), fields = $("fields");
+const frame = $("pdf"), status = $("status");
+const quill = new Quill("#editor", {
+    theme: "snow",
+    formats: ["header", "bold", "italic", "underline", "list", "align"],
+    modules: {toolbar: [[{"header": [1, 2, false]}], ["bold", "italic", "underline"], [{"list": "ordered"}, {"list": "bullet"}], [{"align": []}]]}
+});
+const sample = "<h1>Договор</h1><p>Имя: {name}</p><p>Дата: {date}</p><p>Сумма: {price} руб.</p>";
+const labels = {name: "Имя", date: "Дата", price: "Сумма"};
+const defaults = {name: "Юлия Иванова", date: "20.12.2026", price: "20000"};
+let id = null, dirty = false, busy = false, timer, version = 0, pdfUrl = "";
+let values = new Map();
+function message(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle("error", error);
+}
+function buttons() {
+    select.disabled = busy;
+    nameInput.disabled = busy;
+    quill.enable(!busy);
+    $("create").disabled = busy;
+    $("save").disabled = busy || id === null || !dirty;
+    $("remove").disabled = busy || id === null;
+    $("download").disabled = busy || id === null || dirty;
+}
+async function api(url, method = "GET", data, pdf = false) {
+    const options = {method};
+    if (data !== undefined) {
+        options.headers = {"Content-Type": "application/json"};
+        options.body = JSON.stringify(data);
+    }
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    return pdf ? response.blob() : response.json();
+}
+function updateFields() {
+    const names = new Set([...quill.getSemanticHTML().matchAll(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g)].map(m => m[1]));
+    const next = new Map();
+    fields.replaceChildren();
+    for (const key of names) {
+        const label = document.createElement("label"), input = document.createElement("input");
+        label.textContent = Object.hasOwn(labels, key) ? labels[key] : key;
+        input.value = values.has(key) ? values.get(key) : (Object.hasOwn(defaults, key) ? defaults[key] : "");
+        next.set(key, input.value);
+        input.addEventListener("input", () => {values.set(key, input.value); schedulePreview();});
+        label.append(input);
+        fields.append(label);
+    }
+    values = next;
+}
+function clearPreview() {
+    clearTimeout(timer);
+    version++;
+    frame.removeAttribute("src");
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    pdfUrl = "";
+}
+async function preview(ticket) {
+    try {
+        const blob = await api(`/render/${id}`, "POST", Object.fromEntries(values), true);
+        if (ticket !== version) return;
+        if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+        pdfUrl = URL.createObjectURL(blob);
+        frame.src = pdfUrl;
+        message("PDF готов");
+    } catch (error) {
+        if (ticket === version) message(error.message, true);
+    }
+}
+function schedulePreview() {
+    clearTimeout(timer);
+    const ticket = ++version;
+    if (id === null || dirty) return;
+    message("Формирование PDF...");
+    timer = setTimeout(() => preview(ticket), 350);
+}
+function edit() {
+    dirty = true;
+    clearPreview();
+    buttons();
+    message(id === null ? "Создайте шаблон" : "Сохраните изменения для обновления PDF");
+}
+quill.on("text-change", () => {updateFields(); edit();});
+nameInput.addEventListener("input", edit);
+function showTemplate(data) {
+    clearPreview();
+    id = data ? data.id : null;
+    dirty = false;
+    nameInput.value = data ? data.name : "Договор";
+    quill.clipboard.dangerouslyPasteHTML(data ? data.html : sample, "silent");
+    select.value = id === null ? "" : String(id);
+    values = new Map();
+    updateFields();
+    buttons();
+    if (id !== null) schedulePreview();
+    else message("Создайте шаблон, чтобы получить PDF");
+}
+async function listTemplates() {
+    const list = await api("/templates");
+    select.replaceChildren(new Option("Новый шаблон", ""));
+    for (const item of list) select.append(new Option(item.name, item.id));
+    return list;
+}
+async function run(action) {
+    if (busy) return;
+    busy = true;
+    buttons();
+    try {await action();} catch (error) {message(error.message, true);}
+    finally {busy = false; buttons();}
+}
+function data() {
+    const html = document.createElement("div");
+    html.innerHTML = quill.getSemanticHTML();
+    const blocks = quill.root.querySelectorAll("h1, h2, p, li");
+    html.querySelectorAll("h1, h2, p, li").forEach((el, i) => {
+        if (blocks[i]) {
+            const align = getComputedStyle(blocks[i]).textAlign;
+            el.style.textAlign = align;
+            el.setAttribute("align", align);
+        }
+    });
+    return {name: nameInput.value.trim(), html: html.innerHTML};
+}
+select.addEventListener("change", () => {
+    if (dirty && !confirm("Переключить шаблон без сохранения изменений?")) {
+        select.value = id === null ? "" : String(id);
+        return;
+    }
+    const selected = select.value;
+    run(async () => showTemplate(selected ? await api(`/templates/${selected}`) : null));
+});
+$("create").onclick = () => run(async () => {
+    const item = await api("/templates", "POST", data());
+    await listTemplates();
+    id = item.id;
+    select.value = String(id);
+    dirty = false;
+    schedulePreview();
+});
+$("save").onclick = () => run(async () => {
+    await api(`/templates/${id}`, "PUT", data());
+    await listTemplates();
+    select.value = String(id);
+    dirty = false;
+    schedulePreview();
+});
+$("remove").onclick = () => {
+    if (!confirm("Удалить шаблон?")) return;
+    run(async () => {
+        clearPreview();
+        await api(`/templates/${id}`, "DELETE");
+        await listTemplates();
+        showTemplate(null);
+    });
+};
+$("download").onclick = () => run(async () => {
+    const blob = await api(`/render/${id}`, "POST", Object.fromEntries(values), true);
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url;
+    a.download = `document-${id}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+});
+run(async () => {
+    const list = await listTemplates();
+    showTemplate(list.length ? await api(`/templates/${list[0].id}`) : null);
+});
+</script>
+</body>
+</html>
